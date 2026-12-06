@@ -1,0 +1,718 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Кружок → Discord</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #111;
+    color: #eee;
+    font-family: system-ui, sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-height: 100dvh;
+    padding: 16px;
+    gap: 14px;
+  }
+
+  /* Круглый предпросмотр */
+  .circle-wrap {
+    width: min(70vw, 280px);
+    height: min(70vw, 280px);
+    border-radius: 50%;
+    overflow: hidden;
+    border: 3px solid #444;
+    background: #000;
+    position: relative;
+    flex-shrink: 0;
+  }
+  .circle-wrap video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transform-origin: center center;
+    transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  #recordCanvas { display: none; }
+
+  .flash-overlay {
+    position: absolute;
+    inset: 0;
+    background: #fff;
+    opacity: 0;
+    pointer-events: none;
+    border-radius: 50%;
+    transition: opacity 0.15s ease;
+  }
+  .flash-overlay.active { opacity: 0.75; }
+
+  /* Кнопки */
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    justify-content: center;
+    align-items: center;
+    width: 100%;
+    max-width: 420px;
+  }
+  button, select {
+    padding: 12px 18px;
+    border: none;
+    border-radius: 40px;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+    background: #2a2a2a;
+    color: #fff;
+    transition: transform 0.15s, opacity 0.2s;
+    touch-action: manipulation;
+    font-family: inherit;
+  }
+  button:active { transform: scale(0.96); }
+  button.primary { background: #e63946; }
+  button.enable { background: #2a9d8f; }
+  button:disabled { opacity: 0.35; pointer-events: none; }
+
+  input[type="range"] {
+    width: 100%;
+    max-width: 220px;
+    accent-color: #e63946;
+  }
+  input[type="url"] {
+    width: 100%;
+    max-width: 400px;
+    padding: 14px;
+    border-radius: 12px;
+    border: 1px solid #333;
+    background: #1a1a1a;
+    color: #fff;
+    font-size: 15px;
+  }
+
+  .zoom-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    max-width: 320px;
+    font-size: 14px;
+    color: #ccc;
+  }
+  .zoom-row span#zoomValue {
+    min-width: 44px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .status { font-size: 14px; color: #aaa; text-align: center; min-height: 20px; max-width: 400px; }
+  .recording-time {
+    min-height: 24px;
+    color: #ff7b84;
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+  }
+</style>
+</head>
+<body>
+
+<div class="circle-wrap">
+  <video id="preview" autoplay playsinline muted></video>
+  <div class="flash-overlay" id="flashOverlay"></div>
+</div>
+<canvas id="recordCanvas" width="720" height="720" aria-hidden="true"></canvas>
+
+<div class="zoom-row">
+  <span>🔍</span>
+  <input type="range" id="zoomSlider" min="1" max="3" step="0.05" value="1">
+  <span id="zoomValue">1.00×</span>
+</div>
+
+<div class="controls">
+  <button id="enableCamBtn" class="enable">👁️ Включить камеру</button>
+  <button id="startBtn" class="primary" disabled>🎥 Записать</button>
+  <button id="stopBtn" disabled>⏹ Стоп</button>
+  <button id="switchCamBtn" disabled>🔄 Камера</button>
+</div>
+
+<div class="controls">
+  <select id="qualitySelect" disabled>
+    <option value="144">144p (очень низкое)</option>
+    <option value="240">240p (низкое)</option>
+    <option value="360">360p</option>
+    <option value="480">480p</option>
+    <option value="720" selected>720p</option>
+    <option value="1080">1080p</option>
+  </select>
+</div>
+
+<div class="controls" id="sendPanel" style="display:none; flex-direction:column; align-items:center; width:100%;">
+  <input type="url" id="webhookUrl" placeholder="Вставьте Discord Webhook URL">
+  <div class="controls" style="margin-top:12px;">
+    <button id="sendDiscordBtn">📤 В Discord</button>
+    <button id="downloadBtn">💾 Скачать</button>
+    <button id="shareBtn">📲 Поделиться</button>
+  </div>
+</div>
+
+<div class="status" id="status">Нажмите «Включить камеру», чтобы начать.</div>
+<div class="status" id="compatHelp" style="display:none; color:#ffb3b8; font-size:12px;">
+  Откройте страницу по HTTPS (или через localhost). Mi Browser блокирует камеру у локальных файлов.
+</div>
+<div class="recording-time" id="recordingTime" aria-live="polite">00:00</div>
+
+<script>
+(() => {
+  'use strict';
+
+  // -------------------- Ссылки на элементы --------------------
+  const preview       = document.getElementById('preview');
+  const recordCanvas  = document.getElementById('recordCanvas');
+  const flashOverlay  = document.getElementById('flashOverlay');
+  const zoomSlider    = document.getElementById('zoomSlider');
+  const zoomValue     = document.getElementById('zoomValue');
+  const enableCamBtn  = document.getElementById('enableCamBtn');
+  const startBtn      = document.getElementById('startBtn');
+  const stopBtn       = document.getElementById('stopBtn');
+  const switchCamBtn  = document.getElementById('switchCamBtn');
+  const qualitySelect = document.getElementById('qualitySelect');
+  const sendPanel     = document.getElementById('sendPanel');
+  const webhookInput  = document.getElementById('webhookUrl');
+  const sendDiscordBtn= document.getElementById('sendDiscordBtn');
+  const downloadBtn   = document.getElementById('downloadBtn');
+  const shareBtn      = document.getElementById('shareBtn');
+  const statusEl      = document.getElementById('status');
+  const compatHelp    = document.getElementById('compatHelp');
+  const recordingTime = document.getElementById('recordingTime');
+
+  // -------------------- Состояние --------------------
+  let stream          = null;
+  let mediaRecorder   = null;
+  let currentFacing   = 'user';   // 'user' | 'environment'
+  let currentDeviceId = '';       // Фактическая камера, выбранная браузером
+  let currentMime     = '';
+  let currentBitrate  = 2_000_000;
+  let currentAudioBit = 64_000;
+  let recordedChunks  = [];       // чанки текущего сегмента
+  let allSegments     = [];       // накопленные Blob от предыдущих сегментов
+  let recordedBlob    = null;
+  let isBusy          = false;    // блокирует рекурсивные переключения
+  let recordedMs      = 0;
+  let segmentStartedAt= 0;
+  let timerId         = null;
+  let drawFrameId     = null;
+  let recordingCanvasStream = null;
+
+  const setStatus = (t) => { statusEl.textContent = t; };
+
+  function getUserMediaCompat(constraints) {
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      return navigator.mediaDevices.getUserMedia(constraints);
+    }
+    const legacy = navigator.getUserMedia || navigator.webkitGetUserMedia || navigator.mozGetUserMedia;
+    if (legacy) return new Promise((resolve, reject) => legacy.call(navigator, constraints, resolve, reject));
+    return Promise.reject(new Error('getUserMedia недоступен')); 
+  }
+
+  function canUseCamera() {
+    const host = location.hostname;
+    const local = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+    return !!(navigator.mediaDevices?.getUserMedia || navigator.getUserMedia || navigator.webkitGetUserMedia) &&
+      (window.isSecureContext || local);
+  }
+
+  function formatDuration(ms) {
+    const total = Math.floor(ms / 1000);
+    const minutes = Math.floor(total / 60).toString().padStart(2, '0');
+    const seconds = (total % 60).toString().padStart(2, '0');
+    return `${minutes}:${seconds}`;
+  }
+
+  function updateTimer() {
+    const activeMs = segmentStartedAt ? Date.now() - segmentStartedAt : 0;
+    recordingTime.textContent = formatDuration(recordedMs + activeMs);
+  }
+
+  function beginSegmentTimer() {
+    segmentStartedAt = Date.now();
+    updateTimer();
+    clearInterval(timerId);
+    timerId = setInterval(updateTimer, 250);
+  }
+
+  function endSegmentTimer() {
+    if (segmentStartedAt) recordedMs += Date.now() - segmentStartedAt;
+    segmentStartedAt = 0;
+    updateTimer();
+    clearInterval(timerId);
+    timerId = null;
+  }
+
+  if (location.protocol === 'file:' || !canUseCamera()) {
+    setStatus('⚠️ Камера заблокирована способом открытия страницы.');
+    compatHelp.style.display = 'block';
+  }
+
+  // -------------------- Вспомогательные --------------------
+  function showFlash() {
+    flashOverlay.classList.add('active');
+    setTimeout(() => flashOverlay.classList.remove('active'), 180);
+  }
+
+  function bitrateFor(q) {
+    if (q <= 144) return { v: 150_000, a: 24_000 };
+    if (q <= 240) return { v: 300_000, a: 32_000 };
+    if (q <= 360) return { v: 500_000, a: 48_000 };
+    if (q <= 480) return { v: 800_000, a: 48_000 };
+    if (q <= 720) return { v: 2_000_000, a: 64_000 };
+    return { v: 4_000_000, a: 96_000 };
+  }
+
+  function createRecorder(s) {
+    const types = [
+      'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+      'video/mp4',
+      'video/webm;codecs=vp9,opus',
+      'video/webm;codecs=vp8,opus',
+      'video/webm'
+    ];
+    for (const type of types) {
+      if (!MediaRecorder.isTypeSupported(type)) continue;
+      try {
+        const r = new MediaRecorder(s, {
+          mimeType: type,
+          videoBitsPerSecond: currentBitrate,
+          audioBitsPerSecond: currentAudioBit
+        });
+        currentMime = type;
+        return r;
+      } catch (e) {
+        console.warn('Формат не подошёл:', type, e);
+      }
+    }
+    return null;
+  }
+
+  function drawCircleFrame() {
+    const ctx = recordCanvas.getContext('2d');
+    const size = recordCanvas.width;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, size, size);
+    if (preview.readyState >= 2 && preview.videoWidth && preview.videoHeight) {
+      const zoom = Math.max(1, parseFloat(zoomSlider.value) || 1);
+      const sourceRatio = preview.videoWidth / preview.videoHeight;
+      const viewRatio = 1;
+      let sw = preview.videoWidth;
+      let sh = preview.videoHeight;
+      if (sourceRatio > viewRatio) sw = preview.videoHeight;
+      else sh = preview.videoWidth;
+      sw /= zoom;
+      sh /= zoom;
+      const sx = (preview.videoWidth - sw) / 2;
+      const sy = (preview.videoHeight - sh) / 2;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2);
+      ctx.clip();
+      ctx.drawImage(preview, sx, sy, sw, sh, 0, 0, size, size);
+      ctx.restore();
+    }
+    drawFrameId = requestAnimationFrame(drawCircleFrame);
+  }
+
+  function createCircleRecordingStream() {
+    if (!recordCanvas.captureStream) {
+      throw new Error('Браузер не поддерживает запись canvas');
+    }
+    const q = parseInt(qualitySelect.value, 10) || 720;
+    const fps = q <= 240 ? 15 : 30;
+    recordCanvas.width = q;
+    recordCanvas.height = q;
+    if (drawFrameId) cancelAnimationFrame(drawFrameId);
+    drawCircleFrame();
+    const canvasStream = recordCanvas.captureStream(fps);
+    const audioTrack = stream && stream.getAudioTracks()[0];
+    if (audioTrack) canvasStream.addTrack(audioTrack);
+    recordingCanvasStream = canvasStream;
+    return canvasStream;
+  }
+
+  // -------------------- UI --------------------
+  function updateUI() {
+    const recording = mediaRecorder && mediaRecorder.state === 'recording';
+    const hasCam    = !!stream;
+
+    enableCamBtn.style.display = hasCam ? 'none' : '';
+    startBtn.disabled      = recording || isBusy;
+    stopBtn.disabled       = !recording;
+    switchCamBtn.disabled  = !hasCam || isBusy;
+    qualitySelect.disabled = !hasCam || isBusy;
+  }
+
+  // -------------------- Камера --------------------
+  function stopStream(s = stream) {
+    if (s) s.getTracks().forEach(t => t.stop());
+  }
+
+  function videoConstraints(facing, q, deviceId = '') {
+    const heights = { 144: 144, 240: 240, 360: 360, 480: 480, 720: 720, 1080: 1080 };
+    const height = heights[q] || 720;
+    const video = {
+      width: { ideal: Math.round(height * 16 / 9) },
+      height: { ideal: height },
+      frameRate: { ideal: q <= 240 ? 15 : 30, max: 30 }
+    };
+    // deviceId надёжнее facingMode на Android, когда список устройств уже доступен.
+    if (deviceId) video.deviceId = { exact: deviceId };
+    else video.facingMode = { exact: facing };
+    return video;
+  }
+
+  async function requestCamera(facing, q) {
+    const attempts = [
+      videoConstraints(facing, q, ''),
+      { ...videoConstraints(facing, q, ''), facingMode: { ideal: facing } }
+    ];
+
+    // Если устройство уже известно, сначала просим конкретную камеру.
+    // Это надёжнее, чем один только facingMode на Android Chrome.
+    if (currentDeviceId && facing !== currentFacing && navigator.mediaDevices?.enumerateDevices) {
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const cameras = devices.filter(d => d.kind === 'videoinput');
+        const wanted = facing === 'environment'
+          ? /(back|rear|environment|основн|задн)/i
+          : /(front|user|facetime|фронт|передн)/i;
+        const target = cameras.find(d => d.deviceId !== currentDeviceId && wanted.test(d.label))
+          || cameras.find(d => d.deviceId !== currentDeviceId);
+        if (target && target.deviceId) attempts.unshift(videoConstraints(facing, q, target.deviceId));
+      } catch (err) { console.warn('Не удалось определить камеры:', err); }
+    }
+
+    const requireDifferent = !!currentDeviceId && facing !== currentFacing;
+    let lastError;
+    for (const video of attempts) {
+      try {
+        const candidate = await getUserMediaCompat({ video, audio: true });
+        const candidateId = candidate.getVideoTracks()[0]?.getSettings?.().deviceId || '';
+        if (requireDifferent && candidateId && candidateId === currentDeviceId) {
+          stopStream(candidate);
+          throw new Error('Браузер вернул ту же камеру');
+        }
+        return candidate;
+      }
+      catch (err) { lastError = err; }
+    }
+
+    if (navigator.mediaDevices?.enumerateDevices) {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cameras = devices.filter(d => d.kind === 'videoinput');
+      const wanted = facing === 'environment'
+        ? /(back|rear|environment|основн|задн)/i
+        : /(front|user|facetime|фронт|передн)/i;
+      const next = cameras.find(d => d.deviceId !== currentDeviceId && wanted.test(d.label))
+        || cameras.find(d => d.deviceId !== currentDeviceId);
+      if (next && next.deviceId) {
+        try {
+          return await getUserMediaCompat({
+            video: videoConstraints(facing, q, next.deviceId),
+            audio: true
+          });
+        } catch (err) { lastError = err; }
+      }
+    }
+    throw lastError || new Error('Не удалось получить доступ к камере');
+  }
+
+  async function startCamera(facing = currentFacing) {
+    if (!canUseCamera()) {
+      setStatus('Камера доступна только по HTTPS или на localhost.');
+      compatHelp.style.display = 'block';
+      return;
+    }
+    const q = parseInt(qualitySelect.value, 10) || 720;
+    const { v, a } = bitrateFor(q);
+    currentBitrate  = v;
+    currentAudioBit = a;
+    const oldStream = stream;
+    stream = null;
+    preview.srcObject = null;
+    updateUI();
+    // Освобождаем камеру перед новым запросом: Android Chrome иначе часто
+    // возвращает тот же объектив или ошибку NotReadableError.
+    stopStream(oldStream);
+
+    try {
+      const nextStream = await requestCamera(facing, q);
+      stream = nextStream;
+      const track = stream.getVideoTracks()[0];
+      const settings = track && track.getSettings ? track.getSettings() : {};
+      currentDeviceId = settings.deviceId || '';
+      const actualFacing = settings.facingMode || facing;
+      // Если браузер не сообщает facingMode, считаем успешным именно
+      // запрошенное направление. При смене deviceId это предотвращает
+      // рассинхронизацию подписи и картинки.
+      currentFacing = actualFacing === 'environment' ? 'environment' : facing;
+      preview.srcObject = stream;
+      // На мобильных автоплей иногда блокируется — вызываем явно.
+      preview.onloadedmetadata = async () => {
+        try { await preview.play(); } catch (e) { console.warn('play:', e); }
+      };
+
+      applyZoom(parseFloat(zoomSlider.value));
+      const actualText = currentFacing === 'environment' ? 'основная' : 'фронтальная';
+      setStatus(`Камера: ${actualText} · ${q}p`);
+    } catch (err) {
+      stream = null;
+      currentDeviceId = '';
+      setStatus('Ошибка камеры: ' + (err.name === 'NotAllowedError' ? 'доступ запрещён' : err.message));
+      console.error(err);
+    }
+    updateUI();
+  }
+
+  // -------------------- Запись --------------------
+  function startRecorderSegment() {
+    if (!stream) { setStatus('Сначала включите камеру.'); return; }
+    let circleStream;
+    try {
+      circleStream = createCircleRecordingStream();
+    } catch (err) {
+      setStatus('Запись кружков не поддерживается этим браузером.');
+      console.error(err);
+      return;
+    }
+    const r = createRecorder(circleStream);
+    if (!r) {
+      if (drawFrameId) { cancelAnimationFrame(drawFrameId); drawFrameId = null; }
+      circleStream.getTracks().forEach(t => t.stop());
+      recordingCanvasStream = null;
+      setStatus('Браузер не поддерживает запись.');
+      return;
+    }
+
+    recordedChunks = [];
+    mediaRecorder = r;
+
+    r.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+    };
+    r.onstop = () => {
+      if (drawFrameId) { cancelAnimationFrame(drawFrameId); drawFrameId = null; }
+      if (recordingCanvasStream) {
+        recordingCanvasStream.getVideoTracks().forEach(t => t.stop());
+        recordingCanvasStream = null;
+      }
+      endSegmentTimer();
+      // Финальная остановка: склеиваем всё в один файл
+      const combined = new Blob([...allSegments, ...recordedChunks], { type: currentMime });
+      recordedBlob = combined;
+      sendPanel.style.display = 'flex';
+      setStatus('Запись готова. Отправьте или скачайте.');
+      updateUI();
+    };
+
+    r.start(100);
+    beginSegmentTimer();
+    setStatus('🔴 Идёт запись...');
+    updateUI();
+  }
+
+  // Пауза текущего сегмента — используется для смены камеры/качества
+  async function pauseRecorder() {
+    if (!mediaRecorder || mediaRecorder.state !== 'recording') return false;
+    await new Promise((resolve) => {
+      mediaRecorder.onstop = () => {
+        if (drawFrameId) { cancelAnimationFrame(drawFrameId); drawFrameId = null; }
+        if (recordingCanvasStream) {
+          recordingCanvasStream.getVideoTracks().forEach(t => t.stop());
+          recordingCanvasStream = null;
+        }
+        endSegmentTimer();
+        allSegments.push(...recordedChunks);
+        recordedChunks = [];
+        resolve();
+      };
+      try { mediaRecorder.stop(); } catch (e) { resolve(); }
+    });
+    mediaRecorder = null;
+    return true;
+  }
+
+  async function switchCamera() {
+    if (isBusy) return;
+    isBusy = true;
+    updateUI();
+    try {
+      const wasRecording = mediaRecorder && mediaRecorder.state === 'recording';
+      if (wasRecording) await pauseRecorder();
+
+      showFlash();
+      await startCamera(currentFacing === 'user' ? 'environment' : 'user');
+
+      if (wasRecording && stream) {
+        await new Promise(r => setTimeout(r, 200));
+        startRecorderSegment();
+      }
+    } finally {
+      isBusy = false;
+      updateUI();
+    }
+  }
+
+  async function changeQuality() {
+    if (isBusy) return;
+    isBusy = true;
+    updateUI();
+    try {
+      const wasRecording = mediaRecorder && mediaRecorder.state === 'recording';
+      if (wasRecording) await pauseRecorder();
+
+      showFlash();
+      await startCamera(currentFacing);
+
+      if (wasRecording && stream) {
+        await new Promise(r => setTimeout(r, 200));
+        startRecorderSegment();
+      }
+    } finally {
+      isBusy = false;
+      updateUI();
+    }
+  }
+
+  // -------------------- Зум --------------------
+  function applyZoom(value) {
+    preview.style.transform = `scale(${value})`;
+    // Пробуем аппаратный зум (если камера поддерживает)
+    if (stream) {
+      const track = stream.getVideoTracks()[0];
+      if (track && track.getCapabilities) {
+        const caps = track.getCapabilities();
+        if (caps.zoom) {
+          track.applyConstraints({ advanced: [{ zoom: value }] }).catch(() => {});
+        }
+      }
+    }
+  }
+
+  // -------------------- Отправка --------------------
+  async function sendToDiscord() {
+    const url = webhookInput.value.trim();
+    if (!url) { setStatus('Вставьте Webhook URL.'); return; }
+    if (!recordedBlob) { setStatus('Сначала запишите видео.'); return; }
+
+    const ext = currentMime.includes('mp4') ? 'mp4' : 'webm';
+    const form = new FormData();
+    form.append('file', recordedBlob, `video_note.${ext}`);
+
+    try {
+      setStatus('Отправка в Discord...');
+      const res = await fetch(url, { method: 'POST', body: form });
+      if (res.ok) setStatus('✅ Отправлено в Discord!');
+      else {
+        const text = await res.text();
+        setStatus(`❌ Discord ${res.status}: ${text.slice(0, 120)}`);
+      }
+    } catch (err) {
+      setStatus('❌ Сеть: ' + err.message);
+    }
+  }
+
+  function downloadFile() {
+    if (!recordedBlob) return;
+    const ext = currentMime.includes('mp4') ? 'mp4' : 'webm';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(recordedBlob);
+    a.download = `video_note.${ext}`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  async function shareFile() {
+    if (!recordedBlob) return;
+    const ext = currentMime.includes('mp4') ? 'mp4' : 'webm';
+    const file = new File([recordedBlob], `video_note.${ext}`, { type: currentMime });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: 'Видеокружок' });
+        setStatus('Меню «Поделиться» открыто.');
+      } catch (err) {
+        if (err.name !== 'AbortError') setStatus('Ошибка: ' + err.message);
+      }
+    } else {
+      setStatus('Web Share не поддерживается. Скачайте файл.');
+    }
+  }
+
+  // -------------------- Обработчики --------------------
+  enableCamBtn.addEventListener('click', async () => {
+    if (isBusy) return;
+    isBusy = true;
+    updateUI();
+    try {
+      await startCamera(currentFacing);
+      applyZoom(parseFloat(zoomSlider.value));
+    } finally {
+      isBusy = false;
+      updateUI();
+    }
+  });
+
+  startBtn.addEventListener('click', async () => {
+    if (isBusy) return;
+    if (mediaRecorder && mediaRecorder.state === 'recording') return;
+
+    if (!stream) {
+      await startCamera(currentFacing);
+      if (!stream) return;
+    }
+    allSegments = [];
+    recordedBlob = null;
+    recordedMs = 0;
+    recordingTime.textContent = '00:00';
+    sendPanel.style.display = 'none';
+    startRecorderSegment();
+  });
+
+  stopBtn.addEventListener('click', () => {
+    if (mediaRecorder && mediaRecorder.state === 'recording') {
+      try { mediaRecorder.stop(); } catch (e) { console.warn(e); }
+    }
+  });
+
+  switchCamBtn.addEventListener('click', switchCamera);
+
+  qualitySelect.addEventListener('change', changeQuality);
+
+  zoomSlider.addEventListener('input', (e) => {
+    const v = parseFloat(e.target.value);
+    zoomValue.textContent = v.toFixed(2) + '×';
+    applyZoom(v);
+  });
+
+  sendDiscordBtn.addEventListener('click', sendToDiscord);
+  downloadBtn.addEventListener('click', downloadFile);
+  shareBtn.addEventListener('click', shareFile);
+
+  const savedWebhook = localStorage.getItem('discordWebhookUrl');
+  if (savedWebhook) webhookInput.value = savedWebhook;
+  webhookInput.addEventListener('change', () => {
+    const value = webhookInput.value.trim();
+    if (value) localStorage.setItem('discordWebhookUrl', value);
+    else localStorage.removeItem('discordWebhookUrl');
+  });
+
+  window.addEventListener('beforeunload', () => {
+    if (stream) stream.getTracks().forEach(t => t.stop());
+  });
+
+  updateUI();
+})();
+</script>
+</body>
+</html>
